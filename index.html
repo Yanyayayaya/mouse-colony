@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Mouse Colony" />
+  <meta name="theme-color" content="#FAF7F0" />
+  <title>Mouse Colony</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%23FAF7F0'/%3E%3Ctext x='50' y='68' font-size='60' text-anchor='middle' font-family='Georgia,serif' fill='%235C7A4D'%3E%E2%99%80%3C/text%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%23FAF7F0'/%3E%3Ctext x='90' y='130' font-size='110' text-anchor='middle' font-family='Georgia,serif' fill='%235C7A4D'%3E%E2%99%80%3C/text%3E%3C/svg%3E" />
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; background: #FAF7F0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; color: #1F1B17; font-size: 15px; line-height: 1.4; }
+    button { font-family: inherit; }
+    input, select, textarea { font-family: inherit; }
+    ::-webkit-scrollbar { width: 8px; }
+    ::-webkit-scrollbar-thumb { background: #D4CCB8; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { h, render, Fragment } from 'https://esm.sh/preact@10.19.3';
+    import { useState, useEffect, useMemo } from 'https://esm.sh/preact@10.19.3/hooks';
+    import htm from 'https://esm.sh/htm@3.1.1';
+
+    const html = htm.bind(h);
+
+    // ============================================================
+    // Constants
+    // ============================================================
+    const DEFAULT_GENOTYPES = [
+      { name: "WT;WT", color: "#8B8275" },
+      { name: "WT;FBF1-/-", color: "#C8853A" },
+      { name: "PS19;WT", color: "#3A6B8A" },
+      { name: "PS19;FBF1-/-", color: "#B5392B" },
+    ];
+
+    const DEFAULT_TARGETS = [180, 270, 300];
+
+    const STATUS_OPTIONS = [
+      { id: "breeding", label: "Breeding", icon: "♀♂" },
+      { id: "pregnant", label: "Pregnant", icon: "●" },
+      { id: "aggressive", label: "Aggressive", icon: "!" },
+      { id: "sick", label: "Sick", icon: "+" },
+      { id: "experimental", label: "Experimental", icon: "△" },
+      { id: "genotyping", label: "Genotyping", icon: "?" },
+    ];
+
+    const COLORS = {
+      bg: "#FAF7F0", card: "#FFFFFF", border: "#E8E1D1", borderStrong: "#D4CCB8",
+      text: "#1F1B17", textMuted: "#6B6357", accent: "#5C7A4D", accentDark: "#3F5635",
+    };
+
+    // ============================================================
+    // Helpers
+    // ============================================================
+    const uid = () => Math.random().toString(36).slice(2, 9);
+    const today = () => new Date().toISOString().slice(0, 10);
+
+    function ageDays(dob) {
+      if (!dob) return null;
+      const ms = Date.now() - new Date(dob).getTime();
+      return Math.floor(ms / (1000 * 60 * 60 * 24));
+    }
+
+    function ageDisplay(dob) {
+      const d = ageDays(dob);
+      if (d == null) return "—";
+      if (d < 0) return "future";
+      if (d < 14) return d + "d";
+      if (d < 60) return Math.floor(d / 7) + "w";
+      return (d / 30.44).toFixed(1) + "mo";
+    }
+
+    function ageStatus(dob, targets) {
+      const d = ageDays(dob);
+      if (d == null) return { tier: "unknown", label: "—", color: "#8B8275" };
+      const next = targets.find((t) => d < t);
+      if (next == null) {
+        const last = targets[targets.length - 1];
+        const past = d - last;
+        return { tier: "past", label: past + "d past " + (last / 30.44).toFixed(0) + "mo", color: "#7A2B22" };
+      }
+      const until = next - d;
+      const targetMo = (next / 30.44).toFixed(0);
+      if (until <= 7) return { tier: "urgent", label: until + "d to " + targetMo + "mo", color: "#B5392B" };
+      if (until <= 30) return { tier: "caution", label: until + "d to " + targetMo + "mo", color: "#C8853A" };
+      return { tier: "ok", label: until + "d to " + targetMo + "mo", color: "#5C7A4D" };
+    }
+
+    function getGenoColor(name, genotypes) {
+      const g = genotypes.find((g) => g.name === name);
+      return g ? g.color : "#8B8275";
+    }
+
+    // ============================================================
+    // Storage (localStorage)
+    // ============================================================
+    const STORAGE_KEY = 'mouse-colony-data-v1';
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveData(data) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // ============================================================
+    // Main App
+    // ============================================================
+    function App() {
+      const [loaded, setLoaded] = useState(false);
+      const [saving, setSaving] = useState(false);
+      const [cages, setCages] = useState([]);
+      const [mice, setMice] = useState([]);
+      const [genotypes, setGenotypes] = useState(DEFAULT_GENOTYPES);
+      const [targets, setTargets] = useState(DEFAULT_TARGETS);
+
+      const [view, setView] = useState("cages");
+      const [selectedCageId, setSelectedCageId] = useState(null);
+      const [editingMouse, setEditingMouse] = useState(null);
+      const [editingCage, setEditingCage] = useState(null);
+      const [search, setSearch] = useState("");
+      const [filterGeno, setFilterGeno] = useState(null);
+      const [showAlertsOnly, setShowAlertsOnly] = useState(false);
+
+      useEffect(() => {
+        const data = loadData();
+        if (data) {
+          setCages(data.cages || []);
+          setMice(data.mice || []);
+          if (data.genotypes && data.genotypes.length) setGenotypes(data.genotypes);
+          if (data.targets && data.targets.length) setTargets(data.targets);
+        }
+        setLoaded(true);
+      }, []);
+
+      useEffect(() => {
+        if (!loaded) return;
+        setSaving(true);
+        const t = setTimeout(() => {
+          saveData({ cages, mice, genotypes, targets, version: 1 });
+          setSaving(false);
+        }, 400);
+        return () => clearTimeout(t);
+      }, [cages, mice, genotypes, targets, loaded]);
+
+      const addCage = (data) => {
+        const cage = { id: uid(), name: data.name, notes: data.notes || "", createdAt: today() };
+        setCages((c) => [...c, cage]);
+        return cage;
+      };
+      const updateCage = (id, data) => setCages((c) => c.map((x) => (x.id === id ? { ...x, ...data } : x)));
+      const deleteCage = (id) => {
+        setMice((m) => m.filter((x) => x.cageId !== id));
+        setCages((c) => c.filter((x) => x.id !== id));
+        if (selectedCageId === id) setSelectedCageId(null);
+      };
+      const addMouse = (data) => {
+        const m = { id: uid(), createdAt: today(), status: [], ...data };
+        setMice((arr) => [...arr, m]);
+      };
+      const updateMouse = (id, data) => setMice((arr) => arr.map((x) => (x.id === id ? { ...x, ...data } : x)));
+      const deleteMouse = (id) => setMice((arr) => arr.filter((x) => x.id !== id));
+
+      const cagesWithMice = useMemo(() => {
+        return cages.map((c) => {
+          const cageMice = mice.filter((m) => m.cageId === c.id);
+          const ages = cageMice.map((m) => ageDays(m.dob)).filter((x) => x != null);
+          const minAge = ages.length ? Math.min(...ages) : null;
+          const maxAge = ages.length ? Math.max(...ages) : null;
+          const genoCount = {};
+          cageMice.forEach((m) => {
+            if (m.genotype) genoCount[m.genotype] = (genoCount[m.genotype] || 0) + 1;
+          });
+          const hasUrgent = cageMice.some((m) => {
+            const s = ageStatus(m.dob, targets);
+            return s.tier === "urgent" || s.tier === "past";
+          });
+          const hasCaution = cageMice.some((m) => ageStatus(m.dob, targets).tier === "caution");
+          const hasSick = cageMice.some((m) => m.status && m.status.includes("sick"));
+          const overcrowded = cageMice.length > 5;
+          return { ...c, mice: cageMice, count: cageMice.length, minAge, maxAge, genoCount, hasUrgent, hasCaution, hasSick, overcrowded };
+        });
+      }, [cages, mice, targets]);
+
+      const filteredCages = useMemo(() => {
+        let result = cagesWithMice;
+        if (search) {
+          const q = search.toLowerCase();
+          result = result.filter((c) => {
+            if (c.name.toLowerCase().includes(q)) return true;
+            return c.mice.some((m) => m.earTag && m.earTag.toLowerCase().includes(q));
+          });
+        }
+        if (filterGeno) {
+          result = result.filter((c) => c.mice.some((m) => m.genotype === filterGeno));
+        }
+        if (showAlertsOnly) {
+          result = result.filter((c) => c.hasUrgent || c.hasCaution || c.hasSick || c.overcrowded);
+        }
+        return result;
+      }, [cagesWithMice, search, filterGeno, showAlertsOnly]);
+
+      const totalAlerts = useMemo(
+        () => cagesWithMice.filter((c) => c.hasUrgent || c.hasCaution || c.hasSick || c.overcrowded).length,
+        [cagesWithMice]
+      );
+
+      const selectedCage = cagesWithMice.find((c) => c.id === selectedCageId);
+
+      if (!loaded) {
+        return html`<div style=${styles.loadingScreen}><div style=${styles.loadingText}>Loading colony…</div></div>`;
+      }
+
+      return html`
+        <div style=${styles.app}>
+          <header style=${styles.header}>
+            <div>
+              <h1 style=${styles.title}>Mouse Colony</h1>
+              <div style=${styles.subtitle}>
+                ${cages.length} cages · ${mice.length} mice
+                ${totalAlerts > 0 && html`<span style=${styles.alertBadge}> · ${totalAlerts} need attention</span>`}
+              </div>
+            </div>
+            <div style=${styles.savingDot}>
+              ${saving ? html`<span style=${styles.savingActive}>saving…</span>` : html`<span style=${styles.savedDot}>●</span>`}
+            </div>
+          </header>
+
+          <main style=${styles.main}>
+            ${view === "cages" && !selectedCage && html`
+              <${CagesView}
+                cages=${filteredCages}
+                allCages=${cagesWithMice}
+                search=${search}
+                setSearch=${setSearch}
+                filterGeno=${filterGeno}
+                setFilterGeno=${setFilterGeno}
+                genotypes=${genotypes}
+                showAlertsOnly=${showAlertsOnly}
+                setShowAlertsOnly=${setShowAlertsOnly}
+                onSelectCage=${setSelectedCageId}
+                onAddCage=${() => setEditingCage({})}
+                targets=${targets}
+              />
+            `}
+            ${view === "cages" && selectedCage && html`
+              <${CageDetailView}
+                cage=${selectedCage}
+                onBack=${() => setSelectedCageId(null)}
+                onEditCage=${() => setEditingCage(selectedCage)}
+                onDeleteCage=${() => {
+                  if (confirm('Delete cage "' + selectedCage.name + '" and all its mice?')) deleteCage(selectedCage.id);
+                }}
+                onAddMouse=${() => setEditingMouse({ cageId: selectedCage.id })}
+                onSelectMouse=${(m) => setEditingMouse(m)}
+                genotypes=${genotypes}
+                targets=${targets}
+              />
+            `}
+            ${view === "stats" && html`
+              <${StatsView}
+                cages=${cagesWithMice}
+                mice=${mice}
+                genotypes=${genotypes}
+                targets=${targets}
+                onJumpToCage=${(id) => { setView("cages"); setSelectedCageId(id); }}
+              />
+            `}
+            ${view === "settings" && html`
+              <${SettingsView}
+                genotypes=${genotypes}
+                setGenotypes=${setGenotypes}
+                targets=${targets}
+                setTargets=${setTargets}
+                cages=${cages}
+                mice=${mice}
+                onImport=${(data) => {
+                  if (data.cages) setCages(data.cages);
+                  if (data.mice) setMice(data.mice);
+                  if (data.genotypes) setGenotypes(data.genotypes);
+                  if (data.targets) setTargets(data.targets);
+                }}
+              />
+            `}
+          </main>
+
+          <nav style=${styles.nav}>
+            ${[
+              { id: "cages", label: "Cages", icon: "▦" },
+              { id: "stats", label: "Stats", icon: "◉" },
+              { id: "settings", label: "Settings", icon: "⚙" },
+            ].map((tab) => html`
+              <button
+                key=${tab.id}
+                onClick=${() => { setView(tab.id); setSelectedCageId(null); }}
+                style=${{ ...styles.navBtn, ...(view === tab.id ? styles.navBtnActive : {}) }}
+              >
+                <span style=${styles.navIcon}>${tab.icon}</span>
+                <span style=${styles.navLabel}>${tab.label}</span>
+              </button>
+            `)}
+          </nav>
+
+          ${editingMouse && html`
+            <${MouseEditor}
+              mouse=${editingMouse}
+              cages=${cages}
+              genotypes=${genotypes}
+              onSave=${(data) => {
+                if (editingMouse.id) updateMouse(editingMouse.id, data);
+                else addMouse(data);
+                setEditingMouse(null);
+              }}
+              onDelete=${() => {
+                if (editingMouse.id && confirm("Delete this mouse?")) {
+                  deleteMouse(editingMouse.id);
+                  setEditingMouse(null);
+                }
+              }}
+              onClose=${() => setEditingMouse(null)}
+            />
+          `}
+
+          ${editingCage && html`
+            <${CageEditor}
+              cage=${editingCage}
+              onSave=${(data) => {
+                if (editingCage.id) updateCage(editingCage.id, data);
+                else {
+                  const c = addCage(data);
+                  setSelectedCageId(c.id);
+                }
+                setEditingCage(null);
+              }}
+              onClose=${() => setEditingCage(null)}
+            />
+          `}
+        </div>
+      `;
+    }
+
+    // ============================================================
+    // Cages list view
+    // ============================================================
+    function CagesView({ cages, allCages, search, setSearch, filterGeno, setFilterGeno, genotypes, showAlertsOnly, setShowAlertsOnly, onSelectCage, onAddCage, targets }) {
+      return html`
+        <div>
+          <div style=${styles.searchRow}>
+            <input
+              type="text"
+              placeholder="Search cage or ear tag…"
+              value=${search}
+              onInput=${(e) => setSearch(e.target.value)}
+              style=${styles.searchInput}
+            />
+            <button onClick=${onAddCage} style=${styles.addCageBtn}>+ Cage</button>
+          </div>
+
+          <div style=${styles.chipRow}>
+            <button
+              onClick=${() => setFilterGeno(null)}
+              style=${{ ...styles.chip, ...(filterGeno === null ? styles.chipActive : {}) }}
+            >All</button>
+            ${genotypes.map((g) => html`
+              <button
+                key=${g.name}
+                onClick=${() => setFilterGeno(filterGeno === g.name ? null : g.name)}
+                style=${{
+                  ...styles.chip,
+                  ...(filterGeno === g.name ? { ...styles.chipActive, backgroundColor: g.color, color: "#fff" } : {}),
+                  borderColor: g.color,
+                }}
+              >
+                <span style=${{ ...styles.chipDot, backgroundColor: g.color }}></span>${g.name}
+              </button>
+            `)}
+            <button
+              onClick=${() => setShowAlertsOnly(!showAlertsOnly)}
+              style=${{
+                ...styles.chip,
+                ...(showAlertsOnly
+                  ? { ...styles.chipActive, backgroundColor: "#B5392B", color: "#fff", borderColor: "#B5392B" }
+                  : { borderColor: "#B5392B" }),
+              }}
+            >⚠ Alerts</button>
+          </div>
+
+          ${cages.length === 0
+            ? html`
+              <div style=${styles.empty}>
+                ${allCages.length === 0
+                  ? html`<${Fragment}>
+                      <div style=${styles.emptyTitle}>No cages yet</div>
+                      <div style=${styles.emptyText}>Tap <strong>+ Cage</strong> to add your first cage.</div>
+                    <//>`
+                  : html`<div style=${styles.emptyText}>No cages match your filters.</div>`}
+              </div>
+            `
+            : html`
+              <div style=${styles.cageGrid}>
+                ${cages.map((c) => html`<${CageCard} key=${c.id} cage=${c} genotypes=${genotypes} targets=${targets} onClick=${() => onSelectCage(c.id)} />`)}
+              </div>
+            `}
+        </div>
+      `;
+    }
+
+    function CageCard({ cage, genotypes, targets, onClick }) {
+      const ageRange = (() => {
+        if (cage.minAge == null) return "—";
+        if (cage.minAge === cage.maxAge) {
+          return ageDisplay(new Date(Date.now() - cage.minAge * 86400000).toISOString());
+        }
+        const minD = ageDisplay(new Date(Date.now() - cage.maxAge * 86400000).toISOString());
+        const maxD = ageDisplay(new Date(Date.now() - cage.minAge * 86400000).toISOString());
+        return minD + "–" + maxD;
+      })();
+
+      return html`
+        <button onClick=${onClick} style=${styles.cageCard}>
+          <div style=${styles.cageCardTop}>
+            <div style=${styles.cageName}>${cage.name}</div>
+            <div style=${styles.cageBadges}>
+              ${cage.overcrowded && html`<span style=${styles.badgeRed}>!</span>`}
+              ${cage.hasSick && html`<span style=${styles.badgeOrange}>+</span>`}
+              ${cage.hasUrgent && html`<span style=${styles.badgeRed}>●</span>`}
+              ${!cage.hasUrgent && cage.hasCaution && html`<span style=${styles.badgeAmber}>●</span>`}
+            </div>
+          </div>
+          <div style=${styles.cageCount}>${cage.count}/5 mice</div>
+          <div style=${styles.cageGenoRow}>
+            ${Object.entries(cage.genoCount).map(([g, n]) => html`
+              <span style=${{ ...styles.genoChipMini, backgroundColor: getGenoColor(g, genotypes) }}>${n}</span>
+            `)}
+          </div>
+          <div style=${styles.cageAgeRow}>${cage.count > 0 ? ageRange : "empty"}</div>
+        </button>
+      `;
+    }
+
+    // ============================================================
+    // Cage detail view
+    // ============================================================
+    function CageDetailView({ cage, onBack, onEditCage, onDeleteCage, onAddMouse, onSelectMouse, genotypes, targets }) {
+      return html`
+        <div>
+          <div style=${styles.detailHeader}>
+            <button onClick=${onBack} style=${styles.backBtn}>← Back</button>
+            <div style=${styles.detailHeaderActions}>
+              <button onClick=${onEditCage} style=${styles.iconBtn}>Edit</button>
+              <button onClick=${onDeleteCage} style=${{ ...styles.iconBtn, color: "#B5392B" }}>Delete</button>
+            </div>
+          </div>
+
+          <h2 style=${styles.detailTitle}>${cage.name}</h2>
+          ${cage.notes && html`<p style=${styles.detailNotes}>${cage.notes}</p>`}
+
+          <div style=${styles.miceHeader}>
+            <span>Mice (${cage.count}/5)</span>
+            <button onClick=${onAddMouse} style=${styles.addMouseBtn} disabled=${cage.count >= 5}>+ Add mouse</button>
+          </div>
+
+          ${cage.mice.length === 0
+            ? html`<div style=${styles.empty}><div style=${styles.emptyText}>No mice in this cage. Tap "+ Add mouse" to add one.</div></div>`
+            : html`
+              <div style=${styles.miceList}>
+                ${cage.mice.map((m) => html`<${MouseRow} key=${m.id} mouse=${m} genotypes=${genotypes} targets=${targets} onClick=${() => onSelectMouse(m)} />`)}
+              </div>
+            `}
+        </div>
+      `;
+    }
+
+    function MouseRow({ mouse, genotypes, targets, onClick }) {
+      const status = ageStatus(mouse.dob, targets);
+      const genoColor = getGenoColor(mouse.genotype, genotypes);
+      return html`
+        <button onClick=${onClick} style=${styles.mouseRow}>
+          <div style=${{ ...styles.mouseAccent, backgroundColor: status.color }}></div>
+          <div style=${styles.mouseRowMain}>
+            <div style=${styles.mouseRowTop}>
+              <span style=${styles.mouseEarTag}>
+                ${mouse.sex === "F" ? "♀" : mouse.sex === "M" ? "♂" : "?"} ${mouse.earTag || "—"}
+              </span>
+              <span style=${styles.mouseAge}>${ageDisplay(mouse.dob)}</span>
+            </div>
+            <div style=${styles.mouseRowBottom}>
+              <span style=${{ ...styles.genoChipSmall, backgroundColor: genoColor }}>
+                ${mouse.genotype || "no genotype"}
+              </span>
+              <span style=${{ ...styles.ageStatusLabel, color: status.color }}>${status.label}</span>
+            </div>
+            ${mouse.status && mouse.status.length > 0 && html`
+              <div style=${styles.statusRow}>
+                ${mouse.status.map((s) => {
+                  const opt = STATUS_OPTIONS.find((o) => o.id === s);
+                  return opt ? html`<span key=${s} style=${styles.statusChip}>${opt.icon} ${opt.label}</span>` : null;
+                })}
+              </div>
+            `}
+          </div>
+        </button>
+      `;
+    }
+
+    // ============================================================
+    // Mouse editor
+    // ============================================================
+    function MouseEditor({ mouse, cages, genotypes, onSave, onDelete, onClose }) {
+      const [form, setForm] = useState({
+        earTag: mouse.earTag || "",
+        sex: mouse.sex || "",
+        dob: mouse.dob || "",
+        genotype: mouse.genotype || "",
+        cageId: mouse.cageId || (cages[0] && cages[0].id) || "",
+        weight: mouse.weight || "",
+        notes: mouse.notes || "",
+        status: mouse.status || [],
+      });
+
+      const toggleStatus = (id) => {
+        setForm((f) => ({
+          ...f,
+          status: f.status.includes(id) ? f.status.filter((x) => x !== id) : [...f.status, id],
+        }));
+      };
+
+      const handleSave = () => {
+        if (!form.cageId) { alert("Please select a cage."); return; }
+        onSave(form);
+      };
+
+      return html`
+        <div style=${styles.modalOverlay} onClick=${onClose}>
+          <div style=${styles.modal} onClick=${(e) => e.stopPropagation()}>
+            <div style=${styles.modalHeader}>
+              <h3 style=${styles.modalTitle}>${mouse.id ? "Edit mouse" : "Add mouse"}</h3>
+              <button onClick=${onClose} style=${styles.closeBtn}>×</button>
+            </div>
+
+            <div style=${styles.modalBody}>
+              <${Field} label="Ear tag / ID">
+                <input type="text" value=${form.earTag} onInput=${(e) => setForm({ ...form, earTag: e.target.value })} placeholder="e.g. 1247-L" style=${styles.input} />
+              <//>
+
+              <${Field} label="Sex">
+                <div style=${styles.segment}>
+                  ${["M", "F"].map((s) => html`
+                    <button key=${s} onClick=${() => setForm({ ...form, sex: s })} style=${{ ...styles.segmentBtn, ...(form.sex === s ? styles.segmentBtnActive : {}) }}>
+                      ${s === "M" ? "♂ Male" : "♀ Female"}
+                    </button>
+                  `)}
+                </div>
+              <//>
+
+              <${Field} label="Date of birth">
+                <input type="date" value=${form.dob} onInput=${(e) => setForm({ ...form, dob: e.target.value })} style=${styles.input} />
+              <//>
+
+              <${Field} label="Genotype">
+                <div style=${styles.genoGrid}>
+                  ${genotypes.map((g) => html`
+                    <button key=${g.name} onClick=${() => setForm({ ...form, genotype: g.name })} style=${{ ...styles.genoBtn, borderColor: g.color, ...(form.genotype === g.name ? { backgroundColor: g.color, color: "#fff" } : {}) }}>
+                      ${g.name}
+                    </button>
+                  `)}
+                </div>
+              <//>
+
+              <${Field} label="Cage">
+                <select value=${form.cageId} onChange=${(e) => setForm({ ...form, cageId: e.target.value })} style=${styles.input}>
+                  ${cages.map((c) => html`<option key=${c.id} value=${c.id}>${c.name}</option>`)}
+                </select>
+              <//>
+
+              <${Field} label="Status flags">
+                <div style=${styles.statusGrid}>
+                  ${STATUS_OPTIONS.map((s) => html`
+                    <button key=${s.id} onClick=${() => toggleStatus(s.id)} style=${{ ...styles.statusBtn, ...(form.status.includes(s.id) ? styles.statusBtnActive : {}) }}>
+                      <span style=${styles.statusIcon}>${s.icon}</span> ${s.label}
+                    </button>
+                  `)}
+                </div>
+              <//>
+
+              <${Field} label="Weight (g) — optional">
+                <input type="number" step="0.1" value=${form.weight} onInput=${(e) => setForm({ ...form, weight: e.target.value })} placeholder="e.g. 24.3" style=${styles.input} />
+              <//>
+
+              <${Field} label="Notes">
+                <textarea value=${form.notes} onInput=${(e) => setForm({ ...form, notes: e.target.value })} placeholder="e.g. hindlimb clasp score 2, separate from littermates" rows="3" style=${{ ...styles.input, fontFamily: "inherit", resize: "vertical" }}></textarea>
+              <//>
+            </div>
+
+            <div style=${styles.modalFooter}>
+              ${mouse.id && html`<button onClick=${onDelete} style=${styles.deleteBtn}>Delete</button>`}
+              <div style=${{ flex: 1 }}></div>
+              <button onClick=${onClose} style=${styles.cancelBtn}>Cancel</button>
+              <button onClick=${handleSave} style=${styles.saveBtn}>Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ============================================================
+    // Cage editor
+    // ============================================================
+    function CageEditor({ cage, onSave, onClose }) {
+      const [form, setForm] = useState({ name: cage.name || "", notes: cage.notes || "" });
+
+      const handleSave = () => {
+        if (!form.name.trim()) { alert("Please enter a cage name."); return; }
+        onSave(form);
+      };
+
+      return html`
+        <div style=${styles.modalOverlay} onClick=${onClose}>
+          <div style=${styles.modal} onClick=${(e) => e.stopPropagation()}>
+            <div style=${styles.modalHeader}>
+              <h3 style=${styles.modalTitle}>${cage.id ? "Edit cage" : "New cage"}</h3>
+              <button onClick=${onClose} style=${styles.closeBtn}>×</button>
+            </div>
+            <div style=${styles.modalBody}>
+              <${Field} label="Cage name / number">
+                <input type="text" value=${form.name} onInput=${(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. C-042" style=${styles.input} autofocus />
+              <//>
+              <${Field} label="Notes">
+                <textarea value=${form.notes} onInput=${(e) => setForm({ ...form, notes: e.target.value })} placeholder="e.g. breeding cage, top shelf, room 1A" rows="3" style=${{ ...styles.input, fontFamily: "inherit", resize: "vertical" }}></textarea>
+              <//>
+            </div>
+            <div style=${styles.modalFooter}>
+              <div style=${{ flex: 1 }}></div>
+              <button onClick=${onClose} style=${styles.cancelBtn}>Cancel</button>
+              <button onClick=${handleSave} style=${styles.saveBtn}>Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ============================================================
+    // Stats view
+    // ============================================================
+    function StatsView({ cages, mice, genotypes, targets, onJumpToCage }) {
+      const byGeno = useMemo(() => {
+        const map = {};
+        genotypes.forEach((g) => (map[g.name] = { M: 0, F: 0, total: 0 }));
+        mice.forEach((m) => {
+          if (!map[m.genotype]) map[m.genotype] = { M: 0, F: 0, total: 0 };
+          map[m.genotype].total++;
+          if (m.sex === "M") map[m.genotype].M++;
+          if (m.sex === "F") map[m.genotype].F++;
+        });
+        return map;
+      }, [mice, genotypes]);
+
+      const upcomingHarvests = useMemo(() => {
+        return mice
+          .map((m) => ({ ...m, ageStatusInfo: ageStatus(m.dob, targets) }))
+          .filter((m) => m.ageStatusInfo.tier === "urgent" || m.ageStatusInfo.tier === "caution" || m.ageStatusInfo.tier === "past")
+          .sort((a, b) => (ageDays(b.dob) || 0) - (ageDays(a.dob) || 0));
+      }, [mice, targets]);
+
+      const maxCount = Math.max(1, ...Object.values(byGeno).map((v) => v.total));
+
+      return html`
+        <div>
+          <h2 style=${styles.sectionTitle}>By genotype</h2>
+          <div style=${styles.statsCard}>
+            ${Object.entries(byGeno).map(([name, counts]) => {
+              const color = getGenoColor(name, genotypes);
+              const pct = (counts.total / maxCount) * 100;
+              return html`
+                <div key=${name} style=${styles.genoStatRow}>
+                  <div style=${styles.genoStatLabel}>
+                    <span style=${{ ...styles.chipDot, backgroundColor: color }}></span>${name}
+                  </div>
+                  <div style=${styles.genoStatBar}>
+                    <div style=${{ ...styles.genoStatFill, width: pct + "%", backgroundColor: color }}></div>
+                  </div>
+                  <div style=${styles.genoStatCount}>
+                    ${counts.total}<span style=${styles.genoStatSex}> (${counts.M}♂ ${counts.F}♀)</span>
+                  </div>
+                </div>
+              `;
+            })}
+          </div>
+
+          <h2 style=${styles.sectionTitle}>Approaching harvest (${upcomingHarvests.length})</h2>
+          ${upcomingHarvests.length === 0
+            ? html`<div style=${styles.empty}><div style=${styles.emptyText}>No mice approaching harvest endpoints.</div></div>`
+            : html`
+              <div style=${styles.miceList}>
+                ${upcomingHarvests.map((m) => {
+                  const cage = cages.find((c) => c.id === m.cageId);
+                  return html`
+                    <button key=${m.id} onClick=${() => cage && onJumpToCage(cage.id)} style=${styles.harvestRow}>
+                      <div style=${{ ...styles.mouseAccent, backgroundColor: m.ageStatusInfo.color }}></div>
+                      <div style=${{ flex: 1, padding: "12px 14px" }}>
+                        <div style=${styles.mouseRowTop}>
+                          <span style=${styles.mouseEarTag}>
+                            ${m.sex === "F" ? "♀" : m.sex === "M" ? "♂" : "?"} ${m.earTag || "—"}
+                          </span>
+                          <span style=${{ ...styles.ageStatusLabel, color: m.ageStatusInfo.color }}>${m.ageStatusInfo.label}</span>
+                        </div>
+                        <div style=${styles.mouseRowBottom}>
+                          <span style=${{ ...styles.genoChipSmall, backgroundColor: getGenoColor(m.genotype, genotypes) }}>${m.genotype}</span>
+                          <span style=${styles.harvestCageLabel}>cage ${cage ? cage.name : "?"} · ${ageDisplay(m.dob)}</span>
+                        </div>
+                      </div>
+                    </button>
+                  `;
+                })}
+              </div>
+            `}
+        </div>
+      `;
+    }
+
+    // ============================================================
+    // Settings view
+    // ============================================================
+    function SettingsView({ genotypes, setGenotypes, targets, setTargets, cages, mice, onImport }) {
+      const [newGeno, setNewGeno] = useState("");
+      const [newTargetMo, setNewTargetMo] = useState("");
+
+      const exportData = () => {
+        const data = JSON.stringify({ cages, mice, genotypes, targets, exportedAt: new Date().toISOString() }, null, 2);
+        const blob = new Blob([data], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "colony-export-" + today() + ".json";
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+
+      const importData = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const data = JSON.parse(ev.target.result);
+            if (confirm("Import " + (data.cages ? data.cages.length : 0) + " cages and " + (data.mice ? data.mice.length : 0) + " mice? This will replace current data.")) {
+              onImport(data);
+            }
+          } catch {
+            alert("Invalid file");
+          }
+        };
+        reader.readAsText(file);
+      };
+
+      return html`
+        <div>
+          <h2 style=${styles.sectionTitle}>Genotypes</h2>
+          <div style=${styles.statsCard}>
+            ${genotypes.map((g, i) => html`
+              <div key=${i} style=${styles.genoEditRow}>
+                <span style=${{ ...styles.chipDot, backgroundColor: g.color }}></span>
+                <span style=${styles.genoEditName}>${g.name}</span>
+                <input type="color" value=${g.color} onInput=${(e) => {
+                  const next = [...genotypes];
+                  next[i] = { ...g, color: e.target.value };
+                  setGenotypes(next);
+                }} style=${styles.colorInput} />
+                <button onClick=${() => setGenotypes(genotypes.filter((_, idx) => idx !== i))} style=${styles.deleteIconBtn}>×</button>
+              </div>
+            `)}
+            <div style=${styles.addRow}>
+              <input type="text" placeholder="New genotype name" value=${newGeno} onInput=${(e) => setNewGeno(e.target.value)} style=${styles.input} />
+              <button onClick=${() => {
+                if (!newGeno.trim()) return;
+                setGenotypes([...genotypes, { name: newGeno.trim(), color: "#5C7A4D" }]);
+                setNewGeno("");
+              }} style=${styles.saveBtn}>Add</button>
+            </div>
+          </div>
+
+          <h2 style=${styles.sectionTitle}>Harvest target ages</h2>
+          <div style=${styles.statsCard}>
+            ${targets.map((t, i) => html`
+              <div key=${i} style=${styles.genoEditRow}>
+                <span style=${styles.targetLabel}>${(t / 30.44).toFixed(1)} months (${t} days)</span>
+                <button onClick=${() => setTargets(targets.filter((_, idx) => idx !== i))} style=${styles.deleteIconBtn}>×</button>
+              </div>
+            `)}
+            <div style=${styles.addRow}>
+              <input type="number" placeholder="months (e.g. 12)" value=${newTargetMo} onInput=${(e) => setNewTargetMo(e.target.value)} style=${styles.input} />
+              <button onClick=${() => {
+                const mo = parseFloat(newTargetMo);
+                if (!mo) return;
+                const days = Math.round(mo * 30.44);
+                setTargets([...targets, days].sort((a, b) => a - b));
+                setNewTargetMo("");
+              }} style=${styles.saveBtn}>Add</button>
+            </div>
+          </div>
+
+          <h2 style=${styles.sectionTitle}>Backup</h2>
+          <div style=${styles.statsCard}>
+            <button onClick=${exportData} style=${{ ...styles.saveBtn, width: "100%", marginBottom: 8 }}>Export all data (JSON)</button>
+            <label style=${{ ...styles.cancelBtn, width: "100%", display: "block", textAlign: "center", cursor: "pointer" }}>
+              Import from JSON
+              <input type="file" accept="application/json" onChange=${importData} style=${{ display: "none" }} />
+            </label>
+            <div style=${styles.helpText}>
+              Your data is saved in this browser's local storage. Export to JSON regularly for backup.
+              Data does NOT sync across devices — to use on multiple devices, export from one and import to the other.
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ============================================================
+    // Field helper
+    // ============================================================
+    function Field({ label, children }) {
+      return html`<div style=${styles.field}><label style=${styles.fieldLabel}>${label}</label>${children}</div>`;
+    }
+
+    // ============================================================
+    // Styles
+    // ============================================================
+    const styles = {
+      app: { minHeight: "100vh", backgroundColor: COLORS.bg, color: COLORS.text, paddingBottom: 80 },
+      loadingScreen: { minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: COLORS.bg },
+      loadingText: { color: COLORS.textMuted, fontSize: 16 },
+      header: { padding: "20px 20px 16px", borderBottom: "1px solid " + COLORS.border, backgroundColor: COLORS.bg, display: "flex", justifyContent: "space-between", alignItems: "flex-start", position: "sticky", top: 0, zIndex: 10 },
+      title: { margin: 0, fontSize: 24, fontWeight: 600, fontFamily: "Georgia, 'Times New Roman', serif", letterSpacing: "-0.01em" },
+      subtitle: { fontSize: 13, color: COLORS.textMuted, marginTop: 4 },
+      alertBadge: { color: "#B5392B", fontWeight: 600 },
+      savingDot: { fontSize: 11, color: COLORS.textMuted, minWidth: 50, textAlign: "right" },
+      savingActive: { color: COLORS.accent },
+      savedDot: { color: COLORS.accent },
+      main: { padding: "16px 20px 20px" },
+
+      searchRow: { display: "flex", gap: 8, marginBottom: 12 },
+      searchInput: { flex: 1, padding: "12px 14px", border: "1px solid " + COLORS.border, borderRadius: 10, backgroundColor: COLORS.card, fontSize: 15, color: COLORS.text, outline: "none" },
+      addCageBtn: { padding: "12px 16px", border: "1px solid " + COLORS.accent, backgroundColor: COLORS.accent, color: "#fff", borderRadius: 10, fontSize: 14, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" },
+      chipRow: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 16 },
+      chip: { padding: "6px 12px", border: "1px solid " + COLORS.border, backgroundColor: COLORS.card, color: COLORS.text, borderRadius: 999, fontSize: 12, fontWeight: 500, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 },
+      chipActive: { borderColor: COLORS.accentDark, backgroundColor: COLORS.accent, color: "#fff" },
+      chipDot: { width: 8, height: 8, borderRadius: 999, display: "inline-block" },
+
+      cageGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 10 },
+      cageCard: { padding: "12px 14px", border: "1px solid " + COLORS.border, backgroundColor: COLORS.card, borderRadius: 12, cursor: "pointer", textAlign: "left", color: "inherit", display: "flex", flexDirection: "column", gap: 6 },
+      cageCardTop: { display: "flex", justifyContent: "space-between", alignItems: "center" },
+      cageName: { fontSize: 16, fontWeight: 600, fontFamily: "ui-monospace, 'SF Mono', monospace" },
+      cageBadges: { display: "flex", gap: 4 },
+      badgeRed: { color: "#B5392B", fontWeight: 700, fontSize: 14 },
+      badgeOrange: { color: "#C8853A", fontWeight: 700, fontSize: 14 },
+      badgeAmber: { color: "#C8853A", fontWeight: 700, fontSize: 12 },
+      cageCount: { fontSize: 12, color: COLORS.textMuted },
+      cageGenoRow: { display: "flex", gap: 4, flexWrap: "wrap" },
+      genoChipMini: { padding: "2px 8px", color: "#fff", fontSize: 11, fontWeight: 600, borderRadius: 999, fontFamily: "ui-monospace, 'SF Mono', monospace" },
+      cageAgeRow: { fontSize: 11, color: COLORS.textMuted, fontFamily: "ui-monospace, 'SF Mono', monospace" },
+
+      detailHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+      backBtn: { background: "none", border: "none", color: COLORS.accent, fontSize: 15, fontWeight: 500, cursor: "pointer", padding: "6px 0" },
+      detailHeaderActions: { display: "flex", gap: 8 },
+      iconBtn: { background: "none", border: "none", color: COLORS.text, fontSize: 14, cursor: "pointer", padding: "6px 10px" },
+      detailTitle: { margin: "0 0 4px", fontSize: 28, fontWeight: 600, fontFamily: "Georgia, serif" },
+      detailNotes: { color: COLORS.textMuted, marginTop: 0, marginBottom: 16, fontSize: 14 },
+      miceHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 20, marginBottom: 8, fontSize: 13, color: COLORS.textMuted, textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: 600 },
+      addMouseBtn: { padding: "8px 14px", border: "1px solid " + COLORS.accent, backgroundColor: COLORS.card, color: COLORS.accent, borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: "pointer", textTransform: "none", letterSpacing: 0 },
+
+      miceList: { display: "flex", flexDirection: "column", gap: 8 },
+      mouseRow: { display: "flex", backgroundColor: COLORS.card, border: "1px solid " + COLORS.border, borderRadius: 10, padding: 0, cursor: "pointer", textAlign: "left", color: "inherit", overflow: "hidden" },
+      mouseAccent: { width: 4, alignSelf: "stretch" },
+      mouseRowMain: { padding: "12px 14px", flex: 1 },
+      mouseRowTop: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 },
+      mouseEarTag: { fontSize: 15, fontWeight: 600, fontFamily: "ui-monospace, 'SF Mono', monospace" },
+      mouseAge: { fontSize: 13, color: COLORS.textMuted, fontFamily: "ui-monospace, 'SF Mono', monospace" },
+      mouseRowBottom: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 },
+      genoChipSmall: { padding: "2px 10px", color: "#fff", fontSize: 12, fontWeight: 600, borderRadius: 999 },
+      ageStatusLabel: { fontSize: 12, fontWeight: 600 },
+      statusRow: { display: "flex", flexWrap: "wrap", gap: 4, marginTop: 8 },
+      statusChip: { padding: "2px 8px", border: "1px solid " + COLORS.border, borderRadius: 999, fontSize: 11, color: COLORS.textMuted },
+
+      empty: { padding: "48px 20px", textAlign: "center", color: COLORS.textMuted },
+      emptyTitle: { fontSize: 18, fontWeight: 600, marginBottom: 8, color: COLORS.text },
+      emptyText: { fontSize: 14 },
+
+      modalOverlay: { position: "fixed", inset: 0, backgroundColor: "rgba(31, 27, 23, 0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 100 },
+      modal: { backgroundColor: COLORS.bg, borderRadius: "20px 20px 0 0", width: "100%", maxWidth: 500, maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden" },
+      modalHeader: { padding: "16px 20px", borderBottom: "1px solid " + COLORS.border, display: "flex", justifyContent: "space-between", alignItems: "center" },
+      modalTitle: { margin: 0, fontSize: 18, fontWeight: 600, fontFamily: "Georgia, serif" },
+      closeBtn: { background: "none", border: "none", fontSize: 28, cursor: "pointer", color: COLORS.textMuted, padding: 0, width: 32, height: 32, lineHeight: 1 },
+      modalBody: { padding: 20, overflowY: "auto", flex: 1 },
+      modalFooter: { padding: "12px 20px", borderTop: "1px solid " + COLORS.border, display: "flex", gap: 8, alignItems: "center" },
+
+      field: { marginBottom: 16 },
+      fieldLabel: { display: "block", fontSize: 12, fontWeight: 600, color: COLORS.textMuted, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 6 },
+      input: { width: "100%", padding: "10px 12px", border: "1px solid " + COLORS.border, borderRadius: 8, backgroundColor: COLORS.card, fontSize: 15, color: COLORS.text, outline: "none" },
+      segment: { display: "flex", gap: 8 },
+      segmentBtn: { flex: 1, padding: "10px", border: "1px solid " + COLORS.border, borderRadius: 8, backgroundColor: COLORS.card, fontSize: 14, cursor: "pointer", color: COLORS.text },
+      segmentBtnActive: { backgroundColor: COLORS.accent, color: "#fff", borderColor: COLORS.accentDark },
+      genoGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 },
+      genoBtn: { padding: "10px", border: "1px solid", borderRadius: 8, backgroundColor: COLORS.card, fontSize: 13, fontWeight: 600, cursor: "pointer", color: COLORS.text },
+      statusGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 },
+      statusBtn: { padding: "10px", border: "1px solid " + COLORS.border, borderRadius: 8, backgroundColor: COLORS.card, fontSize: 13, cursor: "pointer", color: COLORS.text, textAlign: "left", display: "flex", alignItems: "center", gap: 6 },
+      statusBtnActive: { backgroundColor: COLORS.accent, color: "#fff", borderColor: COLORS.accentDark },
+      statusIcon: { fontWeight: 700 },
+      cancelBtn: { padding: "10px 16px", border: "1px solid " + COLORS.border, borderRadius: 8, backgroundColor: COLORS.card, color: COLORS.text, fontSize: 14, cursor: "pointer" },
+      saveBtn: { padding: "10px 18px", border: "1px solid " + COLORS.accentDark, backgroundColor: COLORS.accent, color: "#fff", borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: "pointer" },
+      deleteBtn: { padding: "10px 14px", border: "1px solid #B5392B", backgroundColor: "transparent", color: "#B5392B", borderRadius: 8, fontSize: 14, cursor: "pointer" },
+
+      sectionTitle: { fontSize: 18, fontWeight: 600, fontFamily: "Georgia, serif", marginTop: 20, marginBottom: 12 },
+      statsCard: { backgroundColor: COLORS.card, border: "1px solid " + COLORS.border, borderRadius: 12, padding: 16, marginBottom: 8 },
+      genoStatRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 12 },
+      genoStatLabel: { width: 120, fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 },
+      genoStatBar: { flex: 1, height: 8, backgroundColor: COLORS.bg, borderRadius: 999, overflow: "hidden" },
+      genoStatFill: { height: "100%", borderRadius: 999, transition: "width 0.3s" },
+      genoStatCount: { fontSize: 13, fontWeight: 600, fontFamily: "ui-monospace, monospace", minWidth: 80, textAlign: "right" },
+      genoStatSex: { color: COLORS.textMuted, fontWeight: 400 },
+      harvestRow: { display: "flex", backgroundColor: COLORS.card, border: "1px solid " + COLORS.border, borderRadius: 10, padding: 0, cursor: "pointer", textAlign: "left", color: "inherit", overflow: "hidden" },
+      harvestCageLabel: { fontSize: 11, color: COLORS.textMuted, fontFamily: "ui-monospace, monospace" },
+
+      genoEditRow: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid " + COLORS.border },
+      genoEditName: { flex: 1, fontSize: 14, fontWeight: 500 },
+      colorInput: { width: 32, height: 32, border: "none", cursor: "pointer", background: "transparent" },
+      deleteIconBtn: { background: "none", border: "none", color: "#B5392B", fontSize: 22, cursor: "pointer", padding: "0 8px" },
+      addRow: { display: "flex", gap: 8, marginTop: 12 },
+      targetLabel: { flex: 1, fontSize: 14, fontFamily: "ui-monospace, monospace" },
+      helpText: { fontSize: 12, color: COLORS.textMuted, marginTop: 12, lineHeight: 1.5 },
+
+      nav: { position: "fixed", bottom: 0, left: 0, right: 0, backgroundColor: COLORS.card, borderTop: "1px solid " + COLORS.border, display: "flex", padding: "8px 0", paddingBottom: "max(8px, env(safe-area-inset-bottom))", zIndex: 50 },
+      navBtn: { flex: 1, background: "none", border: "none", color: COLORS.textMuted, cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "8px 0" },
+      navBtnActive: { color: COLORS.accent },
+      navIcon: { fontSize: 18 },
+      navLabel: { fontSize: 11, fontWeight: 500 },
+    };
+
+    render(html`<${App} />`, document.getElementById('root'));
+  </script>
+</body>
+</html>
